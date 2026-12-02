@@ -7,8 +7,7 @@ import {
   categoryOrder,
   normalizeCategory,
 } from '@/lib/menuData'
-import { predictPortions } from '@/lib/aiQuotationModel'
-import { predictPortionsV2, autoPopulateMenuV2 } from '@/lib/aiQuotationModelV2'
+import { predictPortionsV2 } from '@/lib/aiQuotationModelV2'
 import {
   Search,
   RefreshCw,
@@ -141,9 +140,7 @@ export default function QuotationMakerAI() {
     return `${kidsCount} Kids ${adultsCount} Adults`
   }, [kidsCount, adultsCount])
 
-  // --- AI Engine Version & Preference ---
-  const [engineVersion, setEngineVersion] = useState<'v1' | 'v2'>('v2')
-  const [dietaryPreference, setDietaryPreference] = useState<'veg' | 'all'>('veg')
+  // --- AI Status ---
   const [autoPopulateStatus, setAutoPopulateStatus] = useState<string>('')
 
   // --- Webhook ---
@@ -327,74 +324,38 @@ export default function QuotationMakerAI() {
     }
   }
 
-  // Helper to predict portions via active AI model
+  // Helper to predict portions via Engine v2
   const computeAiPortions = useCallback(
     (
       itemName: string,
       category: string,
       kCount: number = kidsCount,
-      aCount: number = adultsCount,
-      ver: 'v1' | 'v2' = engineVersion
+      aCount: number = adultsCount
     ) => {
       const baseCat = normalizeCategory(category)
-      return ver === 'v2'
-        ? predictPortionsV2(itemName, baseCat, kCount, aCount)
-        : predictPortions(itemName, baseCat, kCount, aCount)
+      return predictPortionsV2(itemName, baseCat, kCount, aCount)
     },
-    [kidsCount, adultsCount, engineVersion]
+    [kidsCount, adultsCount]
   )
 
-  // Automatically scale non-overridden items whenever PAX or AI Engine changes
-  useEffect(() => {
-    setSelectedItems((prev) => {
-      if (prev.length === 0) return prev
-      let changed = false
-      const next = prev.map((item) => {
-        if (item.portionOverridden) return item
-        const baseCat =
-          item.menuIdx !== undefined && menuItems[item.menuIdx]
-            ? normalizeCategory(menuItems[item.menuIdx].Category)
-            : normalizeCategory(item.Category)
-        const predicted = computeAiPortions(
-          item.Name,
-          baseCat,
-          kidsCount,
-          adultsCount,
-          engineVersion
-        )
-        const isLive = normalizeCategory(item.Category) === 'Live Stations'
-        if (isLive) {
-          if (item.NoOfPeople !== predicted) {
-            changed = true
-            return { ...item, NoOfPeople: predicted }
-          }
-        } else {
-          if (item.Portions !== predicted) {
-            changed = true
-            return { ...item, Portions: predicted }
-          }
-        }
-        return item
-      })
-      return changed ? next : prev
-    })
-  }, [kidsCount, adultsCount, engineVersion, computeAiPortions])
+  // Populate all selected items' portions using Engine v2
+  const handlePopulatePortions = () => {
+    if (kidsCount <= 0 && adultsCount <= 0) {
+      alert('Please enter at least 1 Kid or Adult guest count first.')
+      return
+    }
+    if (selectedItems.length === 0) {
+      alert('Please select at least 1 item from the menu first.')
+      return
+    }
 
-  // Recalculate all selected items' portions using the AI model
-  const handleRecalculateAllPortions = () => {
     setSelectedItems((prev) =>
       prev.map((item) => {
         const baseCat =
           item.menuIdx !== undefined && menuItems[item.menuIdx]
             ? normalizeCategory(menuItems[item.menuIdx].Category)
             : normalizeCategory(item.Category)
-        const predicted = computeAiPortions(
-          item.Name,
-          baseCat,
-          kidsCount,
-          adultsCount,
-          engineVersion
-        )
+        const predicted = computeAiPortions(item.Name, baseCat, kidsCount, adultsCount)
         const isLive = normalizeCategory(item.Category) === 'Live Stations'
         return {
           ...item,
@@ -404,7 +365,7 @@ export default function QuotationMakerAI() {
         }
       })
     )
-    setAutoPopulateStatus('✓ All item portions recalculated by AI model')
+    setAutoPopulateStatus('✓ Portions populated by AI Engine v2')
     setTimeout(() => setAutoPopulateStatus(''), 3500)
   }
 
@@ -595,7 +556,6 @@ export default function QuotationMakerAI() {
           ? 'Snacks & Mains'
           : baseCat
       const isLive = normCat === 'Live Stations'
-      const aiPortions = computeAiPortions(menuItem.Name, baseCat)
 
       const newItem: SelectedItem = {
         id: `ai_item_${originalIndex}_${Date.now()}`,
@@ -606,68 +566,16 @@ export default function QuotationMakerAI() {
         Description: menuItem.Description || '',
         Category: normCat,
         VegNonVeg: menuItem.VegNonVeg || 'Veg',
-        Portions: isLive ? 1 : aiPortions,
+        Portions: 1,
         Rate: menuItem.Rate || 0,
         PcsDisplay: menuItem.PcsDisplay || '',
         Unit: menuItem.Unit || 'PCS',
         Calculate: menuItem.Calculate ? String(menuItem.Calculate) : '0',
         Setup: menuItem.Setup || 0,
-        NoOfPeople: isLive ? aiPortions : 0,
+        NoOfPeople: isLive ? 1 : 0,
       }
       setSelectedItems((prev) => [...prev, newItem])
     }
-  }
-
-  // Auto-populate menu using Engine v2
-  const handleAutoPopulateMenu = () => {
-    if (kidsCount <= 0 && adultsCount <= 0) {
-      alert('Please enter at least 1 Kid or Adult guest count first.')
-      return
-    }
-
-    const prediction = autoPopulateMenuV2(kidsCount, adultsCount, dietaryPreference)
-    if (!prediction || prediction.selectedMenuIndices.length === 0) {
-      alert('No matching menu items found for this PAX.')
-      return
-    }
-
-    const populatedItems: SelectedItem[] = prediction.selectedMenuIndices
-      .map((idx, i) => {
-        const menuItem = menuItems[idx]
-        if (!menuItem) return null
-        const baseCat = normalizeCategory(menuItem.Category)
-        const isLive = baseCat === 'Live Stations'
-        const aiPortions = computeAiPortions(menuItem.Name, baseCat)
-
-        return {
-          id: `auto_${idx}_${i}_${Date.now()}`,
-          menuIdx: idx,
-          isCustom: false,
-          portionOverridden: false,
-          Name: menuItem.Name,
-          Description: menuItem.Description || '',
-          Category: baseCat,
-          VegNonVeg: menuItem.VegNonVeg || 'Veg',
-          Portions: isLive ? 1 : aiPortions,
-          Rate: menuItem.Rate || 0,
-          PcsDisplay: menuItem.PcsDisplay || '',
-          Unit: menuItem.Unit || 'PCS',
-          Calculate: menuItem.Calculate ? String(menuItem.Calculate) : '0',
-          Setup: menuItem.Setup || 0,
-          NoOfPeople: isLive ? aiPortions : 0,
-        } as SelectedItem
-      })
-      .filter((x): x is SelectedItem => x !== null)
-
-    setSelectedItems(populatedItems)
-    if (prediction.suggestedChefServers) {
-      setChefServers(prediction.suggestedChefServers)
-    }
-
-    setAutoPopulateStatus(
-      '✓ Menu Auto-Populated'
-    )
-    setTimeout(() => setAutoPopulateStatus(''), 5000)
   }
 
   // Add custom item
@@ -1110,11 +1018,12 @@ export default function QuotationMakerAI() {
             </button>
           </div>
         </div>
+
       </div>
 
       {/* Guest Count & AI Estimator Banner */}
       <div className="mb-6 p-4 sm:p-5 rounded-2xl bg-linear-to-r from-amber-50/90 via-orange-50/80 to-amber-100/60 border border-amber-200/90 shadow-sm">
-        {/* Top Header & Version Switcher */}
+        {/* Top Header */}
         <div className="flex flex-col lg:flex-row items-start lg:items-center justify-between gap-3 pb-3 border-b border-amber-200/70">
           <div className="flex items-center gap-3">
             <div className="w-10 h-10 rounded-xl bg-linear-to-br from-[#FFCB05] to-amber-500 text-[#2D3E50] flex items-center justify-center font-bold shadow-sm">
@@ -1126,79 +1035,17 @@ export default function QuotationMakerAI() {
                   AI Quotation Engine
                 </h2>
                 <span className="px-2 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-amber-200 text-amber-900">
-                  {engineVersion === 'v2' ? 'v2 Model Active' : 'v1 Legacy'}
+                  v2 Model Active
                 </span>
               </div>
               <p className="text-xs text-gray-600">
-                {engineVersion === 'v2'
-                  ? 'Trained on 784 historical Little Jalebis quotations. Auto-populates menu & models portions.'
-                  : 'Manual dish selection with legacy linear portion regression.'}
+                Select dishes below, then click Populate Portions to estimate quantities using Engine v2.
               </p>
-            </div>
-          </div>
-
-          {/* Engine Selector & Dietary Filter */}
-          <div className="flex flex-wrap items-center gap-2 w-full lg:w-auto">
-            {/* Engine v1 / v2 Toggle */}
-            <div className="flex items-center bg-white/90 p-1 rounded-xl border border-amber-300 shadow-2xs">
-              <button
-                type="button"
-                onClick={() => setEngineVersion('v2')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${
-                  engineVersion === 'v2'
-                    ? 'bg-[#2D3E50] text-white shadow-xs'
-                    : 'text-gray-600 hover:text-gray-900'
-                }`}
-                title="New engine trained on historical quotation data with menu auto-population"
-              >
-                <Sparkles className="w-3.5 h-3.5 text-amber-300" />
-                Engine v2
-              </button>
-              <button
-                type="button"
-                onClick={() => setEngineVersion('v1')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
-                  engineVersion === 'v1'
-                    ? 'bg-gray-700 text-white shadow-xs'
-                    : 'text-gray-600 hover:text-gray-900'
-                }`}
-                title="Legacy portion estimation model"
-              >
-                Engine v1
-              </button>
-            </div>
-
-            {/* Dietary Preference Toggle */}
-            <div className="flex items-center bg-white/90 p-1 rounded-xl border border-amber-300 shadow-2xs">
-              <button
-                type="button"
-                onClick={() => setDietaryPreference('veg')}
-                className={`px-2.5 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1 ${
-                  dietaryPreference === 'veg'
-                    ? 'bg-emerald-600 text-white shadow-xs'
-                    : 'text-gray-600 hover:text-gray-900'
-                }`}
-                title="Filter recommendations to pure vegetarian dishes"
-              >
-                🥦 Veg Only
-              </button>
-              <button
-                type="button"
-                onClick={() => setDietaryPreference('all')}
-                className={`px-2.5 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1 ${
-                  dietaryPreference === 'all'
-                    ? 'bg-amber-600 text-white shadow-xs'
-                    : 'text-gray-600 hover:text-gray-900'
-                }`}
-                title="Include both veg & non-veg options in recommendations"
-              >
-                🍖 Veg & Non-Veg
-              </button>
             </div>
           </div>
         </div>
 
-        {/* Bottom Controls: Guest Count & Auto-Populate Button */}
+        {/* Bottom Controls: Guest Count & Populate Portions Button */}
         <div className="mt-3.5 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
           {/* Guest Count Inputs */}
           <div className="flex items-center gap-3 bg-white/95 px-3.5 py-2 rounded-xl border border-amber-300/80 shadow-2xs">
@@ -1228,50 +1075,7 @@ export default function QuotationMakerAI() {
               Total: {kidsCount + adultsCount} Pax
             </span>
           </div>
-
-          {/* Action Buttons: Auto-Populate & Status */}
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={handleAutoPopulateMenu}
-              className="flex-1 sm:flex-initial px-4 py-2.5 rounded-xl font-bold text-xs sm:text-sm bg-linear-to-r from-amber-500 to-orange-500 hover:from-amber-600 hover:to-orange-600 text-white shadow-md shadow-amber-500/20 active:scale-[0.98] transition-all flex items-center justify-center gap-2 cursor-pointer"
-              title="Auto populate the menu based on PAX using Engine v2 model"
-            >
-              <Wand2 className="w-4 h-4 text-amber-100" />
-              <span>Auto-Populate Menu (v2)</span>
-            </button>
-
-            {selectedItems.length > 0 && (
-              <>
-                <button
-                  type="button"
-                  onClick={handleRecalculateAllPortions}
-                  className="px-3 py-2.5 text-xs font-semibold text-amber-800 bg-amber-100 hover:bg-amber-200 rounded-xl transition-colors border border-amber-300 flex items-center gap-1"
-                  title="Reset all portions to AI predictions for current PAX"
-                >
-                  <Sparkles className="w-3.5 h-3.5" />
-                  <span>Recalculate Portions</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setSelectedItems([])}
-                  className="px-3 py-2.5 text-xs font-medium text-gray-500 hover:text-red-600 hover:bg-red-50 rounded-xl transition-colors border border-transparent hover:border-red-200"
-                  title="Clear current menu selection"
-                >
-                  Clear
-                </button>
-              </>
-            )}
-          </div>
         </div>
-
-        {/* Live Status Feedback Banner */}
-        {autoPopulateStatus && (
-          <div className="mt-2.5 flex items-center gap-2 text-xs font-bold text-emerald-800 bg-emerald-50 px-3 py-1.5 rounded-lg border border-emerald-200 animate-fadeIn">
-            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-            <span>{autoPopulateStatus}</span>
-          </div>
-        )}
       </div>
 
       {/* Event Details Grid */}
@@ -1362,6 +1166,7 @@ export default function QuotationMakerAI() {
             ))}
           </div>
         </div>
+
       </div>
 
       {/* Menu Item Selection Section */}
@@ -1498,6 +1303,26 @@ export default function QuotationMakerAI() {
             </div>
           )}
         </div>
+
+        {/* Populate Portions Action Below Items Menu */}
+        <div className="mt-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <button
+            type="button"
+            onClick={handlePopulatePortions}
+            className="w-full sm:w-auto px-5 py-2.5 rounded-xl font-bold text-xs sm:text-sm bg-linear-to-r from-amber-500 to-orange-500 hover:from-amber-600 hover:to-orange-600 text-white shadow-md shadow-amber-500/20 active:scale-[0.98] transition-all flex items-center justify-center gap-2 cursor-pointer"
+            title="Estimate portions for all selected items using Engine v2"
+          >
+            <Wand2 className="w-4 h-4 text-amber-100" />
+            <span>Populate Portions</span>
+          </button>
+
+          {autoPopulateStatus && (
+            <div className="flex items-center gap-2 text-xs font-bold text-emerald-800 bg-emerald-50 px-3 py-2 rounded-lg border border-emerald-200 animate-fadeIn">
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+              <span>{autoPopulateStatus}</span>
+            </div>
+          )}
+        </div>
       </div>
 
       {/* Selected Items Table (AI Predicted + Fully Editable) */}
@@ -1536,7 +1361,7 @@ export default function QuotationMakerAI() {
               {selectedItems.length === 0 ? (
                 <tr>
                   <td colSpan={8} className="p-8 text-center text-gray-400 text-sm">
-                    No items selected yet. Auto-populate with AI above, pick dishes from the menu, or add a custom item below.
+                    No items selected yet. Pick dishes from the menu above or add a custom item below.
                   </td>
                 </tr>
               ) : (
@@ -2027,6 +1852,7 @@ export default function QuotationMakerAI() {
             </div>
           </form>
         </div>
+
       </div>
 
       {/* Other Services Section */}
@@ -2100,6 +1926,7 @@ export default function QuotationMakerAI() {
             />
           </div>
         </div>
+
       </div>
 
       {/* Services, Taxes & Grand Total */}
@@ -2171,6 +1998,7 @@ export default function QuotationMakerAI() {
             </tbody>
           </table>
         </div>
+
       </div>
 
       {/* To Be Provided By Host */}
@@ -2200,6 +2028,7 @@ export default function QuotationMakerAI() {
             />
           </div>
         </div>
+
       </div>
 
       {/* Action Buttons & Status */}
